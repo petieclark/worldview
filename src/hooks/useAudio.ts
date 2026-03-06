@@ -9,11 +9,6 @@ import { tacticalAudio, type SoundEffect } from '../lib/audio';
 export function useAudio() {
   const [muted, setMuted] = useState(tacticalAudio.muted);
 
-  // Keep React state in sync with the singleton on mount
-  useEffect(() => {
-    setMuted(tacticalAudio.muted);
-  }, []);
-
   const toggleMute = useCallback(() => {
     const nowMuted = tacticalAudio.toggleMute();
     setMuted(nowMuted);

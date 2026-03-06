@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 
 export interface RoadSegment {
   id: string;
@@ -43,8 +43,8 @@ export function useTraffic(
   const retryCountRef = useRef(0);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
-  /** Disable traffic rendering when zoomed out too far */
-  const shouldFetchRoads = altitude < 5_000_000;
+  /** Only fetch roads when zoomed in to street/city level (~30km) */
+  const shouldFetchRoads = altitude < 30_000;
 
   /** Calculate bounding box from camera position and altitude */
   const calculateBbox = useCallback((lat: number, lon: number, alt: number) => {
@@ -57,11 +57,20 @@ export function useTraffic(
     };
   }, []);
 
-  /** Round bbox to reduce redundant fetches (snap to ~500m grid) */
+  /** Round bbox to reduce redundant fetches (snap to a stable spatial grid) */
   const bboxKey = useCallback((lat: number, lon: number, alt: number) => {
-    const precision = 3; // ~111m precision
-    return `${lat.toFixed(precision)},${lon.toFixed(precision)},${alt.toFixed(0)}`;
-  }, []);
+    const bbox = calculateBbox(lat, lon, alt);
+    const precision = 2;
+    return [bbox.south, bbox.west, bbox.north, bbox.east]
+      .map((v) => v.toFixed(precision))
+      .join(',');
+  }, [calculateBbox]);
+
+  const roadMap = useMemo(() => {
+    const map = new Map<string, RoadSegment>();
+    for (const road of roads) map.set(road.id, road);
+    return map;
+  }, [roads]);
 
   // ── Fetch roads on enable or significant camera move ──
   useEffect(() => {
@@ -73,7 +82,7 @@ export function useTraffic(
       return;
     }
 
-    const currentKey = bboxKey(latitude, longitude, altitude);
+      const currentKey = bboxKey(latitude, longitude, altitude);
 
     // Skip if we already fetched for this approximate position
     if (fetchedBboxRef.current === currentKey) return;
@@ -122,7 +131,7 @@ export function useTraffic(
         setVehicles(newVehicles);
 
 
-      } catch (err) {
+      } catch {
         clearTimeout(timeoutId);
         if (cancelled) return;
 
@@ -161,7 +170,7 @@ export function useTraffic(
       lastFrameTime = now;
 
       vehiclesRef.current = vehiclesRef.current.map((vehicle) => {
-        const road = roads.find((r) => r.id === vehicle.roadId);
+        const road = roadMap.get(vehicle.roadId);
         if (!road) return vehicle;
 
         let newDistance = vehicle.distanceAlongRoad + vehicle.velocity * deltaTime;
@@ -185,7 +194,7 @@ export function useTraffic(
     return () => {
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
     };
-  }, [enabled, roads, shouldFetchRoads]);
+  }, [enabled, roads.length, roadMap, shouldFetchRoads]);
 
   // Cleanup
   useEffect(() => {

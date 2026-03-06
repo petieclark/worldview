@@ -133,13 +133,13 @@ function getAltitudeColor(altFeet: number): Color {
 
 /** Billboard scale by altitude — larger icons for higher aircraft */
 function getAltitudeScale(altFeet: number): number {
-  if (altFeet >= 30_000) return 0.45;
-  if (altFeet >= 15_000) return 0.38;
-  return 0.3;
+  if (altFeet >= 30_000) return 1.4;
+  if (altFeet >= 15_000) return 1.2;
+  return 1.0;
 }
 
 /** Scale applied to the tracked (selected) aircraft billboard — ~32 px on screen */
-const TRACKED_SCALE = 1.0;
+const TRACKED_SCALE = 2.5;
 
 /* ─── great-circle route line builder ─────────────────────────────── */
 
@@ -380,21 +380,21 @@ export default function FlightLayer({ flights, visible, showPaths, altitudeFilte
           alignedAxis: Cartesian3.UNIT_Z,
           horizontalOrigin: HorizontalOrigin.CENTER,
           verticalOrigin: VerticalOrigin.CENTER,
-          scaleByDistance: new NearFarScalar(1e4, 1.5, 5e7, 0.2),
+          scaleByDistance: new NearFarScalar(1e4, 2.0, 5e7, 0.6),
           disableDepthTestDistance: 0,
           id: backingEntity,
         });
         const label = cols.labels.add({
           position,
           text: fullLabel,
-          font: '8px monospace',
+          font: '11px monospace',
           fillColor: color.withAlpha(0.85),
           outlineColor: Color.BLACK,
           outlineWidth: 2,
           style: LabelStyle.FILL_AND_OUTLINE,
           verticalOrigin: VerticalOrigin.BOTTOM,
           pixelOffset: LABEL_OFFSET,
-          scaleByDistance: new NearFarScalar(1e4, 0.8, 3e7, 0),
+          scaleByDistance: new NearFarScalar(1e4, 1.2, 3e7, 0),
           distanceDisplayCondition: new DistanceDisplayCondition(0, 8_000_000),
           disableDepthTestDistance: 0,
           id: backingEntity,
@@ -560,7 +560,7 @@ export default function FlightLayer({ flights, visible, showPaths, altitudeFilte
           prims.billboard.disableDepthTestDistance = 0;
           prims.billboard.alignedAxis = Cartesian3.UNIT_Z;
           const state = flightStateRef.current.get(icao);
-          prims.billboard.scale = state ? getAltitudeScale(state.alt / 0.3048) : 0.3;
+          prims.billboard.scale = state ? getAltitudeScale(state.alt / 0.3048) : 1.0;
         }
       }
 

@@ -11,11 +11,15 @@ interface CCTVPanelProps {
   totalOnline: number;
   totalCameras: number;
   availableCountries: CameraCountry[];
+  availableRegions?: string[];
   countryFilter: string;
+  regionFilter?: string;
   selectedCameraId: string | null;
   onCountryFilterChange: (code: string) => void;
+  onRegionFilterChange?: (region: string) => void;
   onSelectCamera: (camera: CameraFeed | null) => void;
   onFlyToCamera: (camera: CameraFeed) => void;
+  onOpenFeed?: (camera: CameraFeed) => void;
   isMobile?: boolean;
 }
 
@@ -81,11 +85,15 @@ export default function CCTVPanel({
   totalOnline,
   totalCameras,
   availableCountries,
+  availableRegions = [],
   countryFilter,
+  regionFilter = 'ALL',
   selectedCameraId,
   onCountryFilterChange,
+  onRegionFilterChange,
   onSelectCamera,
   onFlyToCamera,
+  onOpenFeed,
   isMobile = false,
 }: CCTVPanelProps) {
   const [visible, setVisible] = useState(true);
@@ -117,13 +125,9 @@ export default function CCTVPanel({
   const [page, setPage] = useState(0);
   const PAGE_SIZE = 30;
 
-  // Reset page when filter changes
-  const displayCameras = useMemo(() => {
-    setPage(0);
-    return cameras;
-  }, [cameras]);
-
-  const pagedCameras = displayCameras.slice(0, (page + 1) * PAGE_SIZE);
+  const displayCameras = cameras;
+  const effectivePage = selectedCameraId ? 0 : page;
+  const pagedCameras = displayCameras.slice(0, (effectivePage + 1) * PAGE_SIZE);
   const hasMore = pagedCameras.length < displayCameras.length;
 
   /* ── Shared inner content ── */
@@ -159,6 +163,38 @@ export default function CCTVPanel({
             </div>
           </div>
 
+          {/* City / Region Filter — only shown when regions are available */}
+          {availableRegions.length > 1 && onRegionFilterChange && (
+            <div className="px-3 py-2 border-b border-wv-border shrink-0">
+              <div className="text-[8px] text-wv-muted tracking-widest uppercase mb-1.5">City / Area</div>
+              <div className="flex gap-1 flex-wrap">
+                <button
+                  onClick={() => onRegionFilterChange('ALL')}
+                  className={`px-2 py-1 rounded text-[9px] tracking-wider transition-all duration-200
+                    ${regionFilter === 'ALL'
+                      ? 'text-wv-cyan bg-white/10 ring-1 ring-wv-cyan/40'
+                      : 'text-wv-muted hover:text-wv-text hover:bg-white/5'
+                    }`}
+                >
+                  ALL
+                </button>
+                {availableRegions.map((r) => (
+                  <button
+                    key={r}
+                    onClick={() => onRegionFilterChange(r)}
+                    className={`px-2 py-1 rounded text-[9px] tracking-wider transition-all duration-200
+                      ${regionFilter === r
+                        ? 'text-wv-cyan bg-white/10 ring-1 ring-wv-cyan/40'
+                        : 'text-wv-muted hover:text-wv-text hover:bg-white/5'
+                      }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Status Bar */}
           <div className="px-3 py-1.5 border-b border-wv-border flex items-center justify-between shrink-0">
             <span className="text-[9px] text-wv-muted tracking-wider">
@@ -185,6 +221,7 @@ export default function CCTVPanel({
                     <img
                       src={proxyUrl(selectedCamera.imageUrl)}
                       alt={selectedCamera.name}
+                      onLoad={() => setPreviewImgError(false)}
                       onError={() => setPreviewImgError(true)}
                       className="w-full h-full object-cover"
                     />
@@ -206,14 +243,27 @@ export default function CCTVPanel({
                       👁 View: {selectedCamera.viewDirection}
                     </div>
                   )}
-                  <button
-                    onClick={handleFlyTo}
-                    className="mt-1.5 w-full px-2 py-1.5 rounded text-[9px] font-bold tracking-wider
-                      text-wv-cyan bg-wv-cyan/10 hover:bg-wv-cyan/20 border border-wv-cyan/30
-                      transition-all duration-200 flex items-center justify-center gap-1"
-                  >
-                    <span>⟁</span> FLY TO LOCATION
-                  </button>
+                  <div className="flex gap-1.5 mt-1.5">
+                    <button
+                      onClick={handleFlyTo}
+                      className="flex-1 px-2 py-1.5 rounded text-[9px] font-bold tracking-wider
+                        text-wv-cyan bg-wv-cyan/10 hover:bg-wv-cyan/20 border border-wv-cyan/30
+                        transition-all duration-200 flex items-center justify-center gap-1"
+                    >
+                      <span>⟁</span> FLY TO
+                    </button>
+                    {onOpenFeed && (
+                      <button
+                        onClick={() => onOpenFeed(selectedCamera)}
+                        className="flex-1 px-2 py-1.5 rounded text-[9px] font-bold tracking-wider
+                          text-wv-green bg-wv-green/10 hover:bg-wv-green/20 border border-wv-green/30
+                          transition-all duration-200 flex items-center justify-center gap-1"
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-wv-green animate-pulse" />
+                        LIVE FEED
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -261,10 +311,10 @@ export default function CCTVPanel({
       <>
         <button
           onClick={() => setMobileOpen(true)}
-          className="fixed top-3 right-16 z-40 w-11 h-11 rounded-lg panel-glass
+          className="fixed top-11 right-3 z-40 w-11 h-11 rounded-lg panel-glass
                      flex items-center justify-center
                      text-wv-red hover:bg-white/10 transition-colors
-                     select-none active:scale-95"
+                     select-none active:scale-95 min-h-[44px] min-w-[44px]"
           aria-label="Open CCTV surveillance"
         >
           <span className="text-lg">📹</span>

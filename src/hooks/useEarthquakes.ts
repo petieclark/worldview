@@ -1,6 +1,22 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { IntelFeedItem } from '../components/ui/IntelFeed';
 
+interface EarthquakeFeature {
+  id: string;
+  properties: {
+    mag: number | null;
+    place: string | null;
+    time: number;
+  };
+  geometry: {
+    coordinates: [number, number, number];
+  };
+}
+
+interface EarthquakeApiResponse {
+  features: EarthquakeFeature[];
+}
+
 export interface Earthquake {
   id: string;
   mag: number;
@@ -24,12 +40,12 @@ export function useEarthquakes(enabled: boolean) {
     try {
       const res = await fetch(USGS_URL);
       if (!res.ok) throw new Error(`USGS HTTP ${res.status}`);
-      const data = await res.json();
+      const data: EarthquakeApiResponse = await res.json();
 
-      const quakes: Earthquake[] = data.features.map((f: any) => ({
+      const quakes: Earthquake[] = data.features.map((f) => ({
         id: f.id,
-        mag: f.properties.mag,
-        place: f.properties.place,
+        mag: f.properties.mag ?? 0,
+        place: f.properties.place ?? 'Unknown location',
         time: f.properties.time,
         longitude: f.geometry.coordinates[0],
         latitude: f.geometry.coordinates[1],

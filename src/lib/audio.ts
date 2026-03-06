@@ -43,7 +43,7 @@ class TacticalAudio {
   private ambientRunning = false;
 
   constructor() {
-    this._muted = false;
+    this._muted = true; // Start muted — use the audio toggle to enable
   }
 
   /** Lazily initialise the AudioContext (must be triggered by a user gesture). */

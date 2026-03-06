@@ -45,12 +45,11 @@ export default function TrafficLayer({
   const pointCollectionRef = useRef<PointPrimitiveCollection | null>(null);
   const renderedRoadsRef = useRef(new Set<string>());
 
-  // Keep a stable ref to vehicles/roads so the animation loop doesn't
-  // need them in its dependency array (avoids infinite re-render).
-  const vehiclesRef = useRef<TrafficVehicle[]>(vehicles);
-  vehiclesRef.current = vehicles;
   const roadsRef = useRef<RoadSegment[]>(roads);
-  roadsRef.current = roads;
+
+  useEffect(() => {
+    roadsRef.current = roads;
+  }, [roads]);
 
   /* ── Effect 1: Create / destroy primitive collections ── */
   useEffect(() => {
@@ -145,7 +144,7 @@ export default function TrafficLayer({
 
       points.add({
         position: Cartesian3.fromDegrees(lon, lat, 0),
-        pixelSize: 3,
+        pixelSize: 8,
         color: getVehicleColor(road.highway),
         outlineColor: Color.WHITE,
         outlineWidth: 0.5,

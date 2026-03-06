@@ -298,26 +298,26 @@ export default function ShipLayer({ ships, visible, isTracking }: ShipLayerProps
           position,
           image: getShipIcon(),
           color,
-          scale: 0.4,
+          scale: 1.2,
           rotation,
           alignedAxis: Cartesian3.UNIT_Z,
           horizontalOrigin: HorizontalOrigin.CENTER,
           verticalOrigin: VerticalOrigin.CENTER,
-          scaleByDistance: new NearFarScalar(1e4, 1.5, 5e7, 0.15),
+          scaleByDistance: new NearFarScalar(1e4, 2.0, 5e7, 0.5),
           disableDepthTestDistance: 0,
           id: backingEntity,
         });
         const label = cols.labels.add({
           position,
           text: fullLabel,
-          font: '8px monospace',
+          font: '11px monospace',
           fillColor: color.withAlpha(0.85),
           outlineColor: Color.BLACK,
           outlineWidth: 2,
           style: LabelStyle.FILL_AND_OUTLINE,
           verticalOrigin: VerticalOrigin.BOTTOM,
           pixelOffset: LABEL_OFFSET,
-          scaleByDistance: new NearFarScalar(1e4, 0.8, 3e7, 0),
+          scaleByDistance: new NearFarScalar(1e4, 1.2, 3e7, 0),
           distanceDisplayCondition: new DistanceDisplayCondition(0, 5_000_000),
           disableDepthTestDistance: 0,
           id: backingEntity,
@@ -434,7 +434,7 @@ export default function ShipLayer({ ships, visible, isTracking }: ShipLayerProps
         } else {
           prims.billboard.disableDepthTestDistance = 0;
           prims.billboard.alignedAxis = Cartesian3.UNIT_Z;
-          prims.billboard.scale = 0.4;
+          prims.billboard.scale = 1.2;
         }
       }
 

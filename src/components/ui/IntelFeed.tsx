@@ -26,6 +26,23 @@ const TYPE_LABELS: Record<string, string> = {
   ship: 'AIS ',
 };
 
+function formatIntelMessage(item: IntelFeedItem): string {
+  switch (item.type) {
+    case 'flight':
+      return `AIR ${item.message}`;
+    case 'satellite':
+      return `ORB ${item.message}`;
+    case 'seismic':
+      return `SEIS ${item.message}`;
+    case 'cctv':
+      return `EYES ${item.message}`;
+    case 'ship':
+      return `SEA ${item.message}`;
+    default:
+      return item.message;
+  }
+}
+
 interface IntelFeedProps {
   items: IntelFeedItem[];
   isMobile?: boolean;
@@ -76,28 +93,38 @@ export default function IntelFeed({ items, isMobile = false }: IntelFeedProps) {
           <span className={`shrink-0 font-bold ${TYPE_STYLES[item.type]}`}>
             [{TYPE_LABELS[item.type]}]
           </span>
-          <span className="text-wv-text/80">{item.message}</span>
+          <span className="text-wv-text/80">{formatIntelMessage(item)}</span>
         </div>
       ))}
     </div>
   );
 
-  /* ── Mobile: badge button + full-screen modal ── */
+  /* ── Mobile: compact top banner with latest item, expandable ── */
   if (isMobile) {
+    const latestItem = allItems[allItems.length - 1];
+
     return (
       <>
+        {/* Compact banner at top */}
         <button
           onClick={() => setMobileOpen(true)}
-          className="fixed top-3 right-3 z-40 w-11 h-11 rounded-lg panel-glass
-                     flex items-center justify-center
-                     text-wv-cyan hover:bg-white/10 transition-colors
-                     select-none active:scale-95"
+          className="fixed top-0 left-0 right-0 z-40 h-8 panel-glass flex items-center px-3 gap-2
+                     select-none active:bg-white/5 min-h-[44px]"
           aria-label="Open intel feed"
         >
-          <span className="text-lg">📡</span>
+          <div className="w-1.5 h-1.5 rounded-full bg-wv-cyan animate-pulse shrink-0" />
+          {latestItem && (
+            <div className="flex gap-2 text-[9px] leading-tight truncate flex-1 min-w-0">
+              <span className="text-wv-muted shrink-0">{latestItem.time}</span>
+              <span className={`shrink-0 font-bold ${TYPE_STYLES[latestItem.type]}`}>
+                [{TYPE_LABELS[latestItem.type]}]
+              </span>
+              <span className="text-wv-text/80 truncate">{formatIntelMessage(latestItem)}</span>
+            </div>
+          )}
           {liveCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 rounded-full bg-wv-cyan
-                             text-[8px] text-wv-black font-bold flex items-center justify-center px-0.5">
+            <span className="ml-auto shrink-0 min-w-[16px] h-4 rounded-full bg-wv-cyan
+                             text-[8px] text-wv-black font-bold flex items-center justify-center px-1">
               {liveCount > 99 ? '99+' : liveCount}
             </span>
           )}

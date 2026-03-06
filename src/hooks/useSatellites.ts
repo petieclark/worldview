@@ -9,6 +9,8 @@ import {
 } from 'satellite.js';
 import type { IntelFeedItem } from '../components/ui/IntelFeed';
 
+type Satrec = ReturnType<typeof twoline2satrec>;
+
 export interface SatellitePosition {
   name: string;
   noradId: number;
@@ -16,18 +18,19 @@ export interface SatellitePosition {
   longitude: number;
   altitude: number; // km
   orbitPath: { latitude: number; longitude: number; altitude: number }[];
-  satrec: any; // satellite.js TLE record for real-time frame-by-frame propagation
+  satrec: Satrec; // satellite.js TLE record for real-time frame-by-frame propagation
 }
 
 // Fetch via our backend proxy to avoid CelesTrak 403 on direct browser requests
-const SATELLITES_URL = '/api/satellites?group=stations';
+const SATELLITES_BASE_URL = '/api/satellites?group=';
 const POLL_INTERVAL = 2 * 60 * 60 * 1000; // 2 hours
 const POSITION_INTERVAL = 2000;  // Update positions every 2 seconds
 const ORBIT_INTERVAL = 30_000;   // Recompute orbit paths every 30 seconds
-const ORBIT_POINTS = 90;         // 90 points × 1 min = 90 minutes ahead
-const ORBIT_STEP_MS = 60 * 1000; // 1 minute per step
+const ORBIT_POINTS = 30;         // 30 points × 2 min = 60 minutes ahead (was 90)
+const ORBIT_STEP_MS = 2 * 60 * 1000; // 2 minutes per step
 const TLE_FETCH_RETRIES = 2;
 const TLE_RETRY_DELAY = 3000;
+const MAX_SATRECS = 500;
 
 /**
  * Parse CelesTrak 3-line TLE text into arrays of { name, line1, line2 }.
@@ -52,7 +55,7 @@ function parseTLEText(text: string): { name: string; line1: string; line2: strin
   return results;
 }
 
-export function useSatellites(enabled: boolean) {
+export function useSatellites(enabled: boolean, groups: string[] = ['visual']) {
   const [positions, setPositions] = useState<SatellitePosition[]>([]);
   const [feedItems, setFeedItems] = useState<IntelFeedItem[]>([]);
   const satrecsRef = useRef<{ name: string; noradId: number; satrec: ReturnType<typeof twoline2satrec> }[]>([]);
@@ -62,88 +65,125 @@ export function useSatellites(enabled: boolean) {
   // Gate: only start position propagation once orbits have been computed
   const [orbitsReady, setOrbitsReady] = useState(false);
 
-  // Fetch TLE data with retry
+  // Stable groups key for dependency tracking
+  const groupsKey = groups.slice().sort().join(',');
+
+  // Fetch TLE data for all groups with retry
   const fetchTLEs = useCallback(async () => {
-    if (!enabled) return;
+    if (!enabled || groups.length === 0) return;
 
-    for (let attempt = 0; attempt <= TLE_FETCH_RETRIES; attempt++) {
-      try {
-        const res = await fetch(SATELLITES_URL);
-        if (!res.ok) throw new Error(`Satellite proxy HTTP ${res.status}`);
-        const text = await res.text();
-        const tleEntries = parseTLEText(text);
-        if (tleEntries.length === 0) throw new Error('No valid TLEs parsed');
+    const allSatrecs: { name: string; noradId: number; satrec: ReturnType<typeof twoline2satrec> }[] = [];
+    const seen = new Set<number>();
 
-        satrecsRef.current = tleEntries.map(({ name, line1, line2 }) => {
-          const satrec = twoline2satrec(line1, line2);
-          return {
-            name: name.trim(),
-            noradId: Number(satrec.satnum),
-            satrec,
-          };
-        });
+    for (const group of groups) {
+      for (let attempt = 0; attempt <= TLE_FETCH_RETRIES; attempt++) {
+        try {
+          const res = await fetch(`${SATELLITES_BASE_URL}${encodeURIComponent(group)}`);
+          if (!res.ok) throw new Error(`Satellite proxy HTTP ${res.status} for group ${group}`);
+          const text = await res.text();
+          const tleEntries = parseTLEText(text);
+          if (tleEntries.length === 0) throw new Error(`No valid TLEs parsed for group ${group}`);
 
-        // Bump generation to trigger propagation effects
-        setTleGeneration((g) => g + 1);
+          for (const { name, line1, line2 } of tleEntries) {
+            const satrec = twoline2satrec(line1, line2);
+            const noradId = Number(satrec.satnum);
+            if (!seen.has(noradId)) {
+              seen.add(noradId);
+              allSatrecs.push({ name: name.trim(), noradId, satrec });
+            }
+          }
 
-        setFeedItems([
-          {
-            id: `sat-load-${Date.now()}`,
-            time: new Date().toISOString().slice(11, 19),
-            type: 'satellite',
-            message: `${tleEntries.length} station satellites tracked`,
-          },
-        ]);
-
-        console.info(`[SAT] Loaded ${tleEntries.length} TLEs (attempt ${attempt + 1})`);
-        return; // success — exit retry loop
-      } catch (err) {
-        console.warn(`[SAT] Fetch attempt ${attempt + 1} failed:`, err);
-        if (attempt < TLE_FETCH_RETRIES) {
-          await new Promise((r) => setTimeout(r, TLE_RETRY_DELAY));
-        } else {
-          console.error('[SAT] All TLE fetch attempts exhausted');
+          console.info(`[SAT] Loaded ${tleEntries.length} TLEs for group '${group}' (attempt ${attempt + 1})`);
+          break; // success — exit retry loop for this group
+        } catch (err) {
+          console.warn(`[SAT] Fetch attempt ${attempt + 1} failed for group '${group}':`, err);
+          if (attempt < TLE_FETCH_RETRIES) {
+            await new Promise((r) => setTimeout(r, TLE_RETRY_DELAY));
+          } else {
+            console.error(`[SAT] All TLE fetch attempts exhausted for group '${group}'`);
+          }
         }
       }
     }
-  }, [enabled]);
+
+    // Cap at MAX_SATRECS
+    const capped = allSatrecs.slice(0, MAX_SATRECS);
+    satrecsRef.current = capped;
+
+    // Bump generation to trigger propagation effects
+    setTleGeneration((g) => g + 1);
+
+    setFeedItems([
+      {
+        id: `sat-load-${Date.now()}`,
+        time: new Date().toISOString().slice(11, 19),
+        type: 'satellite',
+        message: `${capped.length} satellites tracked (${groups.join(', ')})${allSatrecs.length > MAX_SATRECS ? ` [capped from ${allSatrecs.length}]` : ''}`,
+      },
+    ]);
+
+    console.info(`[SAT] Total: ${capped.length} satrecs across ${groups.length} group(s)${allSatrecs.length > MAX_SATRECS ? ` (capped from ${allSatrecs.length})` : ''}`);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, groupsKey]);
 
   // Compute orbit paths — expensive, so run infrequently
   useEffect(() => {
     if (!enabled || tleGeneration === 0) return;
 
-    const computeOrbits = () => {
+    // Chunked async orbit computation — yields to browser between batches
+    // so it never blocks the main thread (no more 2-5s freeze on load)
+    const CHUNK_SIZE = 10;
+    let cancelled = false;
+
+    const computeOrbitsAsync = async () => {
+      if (cancelled) return;
       const now = new Date();
       const cache = new Map<number, { latitude: number; longitude: number; altitude: number }[]>();
+      const satrecs = satrecsRef.current;
 
-      for (const { noradId, satrec } of satrecsRef.current) {
-        const orbitPath: { latitude: number; longitude: number; altitude: number }[] = [];
-        for (let i = 0; i < ORBIT_POINTS; i++) {
-          const futureTime = new Date(now.getTime() + i * ORBIT_STEP_MS);
-          const futureGmst = gstime(futureTime);
-          try {
-            const pv = propagate(satrec, futureTime);
-            if (!pv || typeof pv.position === 'boolean' || !pv.position) continue;
-            const geo = eciToGeodetic(pv.position, futureGmst);
-            orbitPath.push({
-              latitude: degreesLat(geo.latitude),
-              longitude: degreesLong(geo.longitude),
-              altitude: geo.height,
-            });
-          } catch {
-            // Skip bad propagation point
+      for (let start = 0; start < satrecs.length; start += CHUNK_SIZE) {
+        if (cancelled) return;
+        const chunk = satrecs.slice(start, start + CHUNK_SIZE);
+        for (const { noradId, satrec } of chunk) {
+          const orbitPath: { latitude: number; longitude: number; altitude: number }[] = [];
+          for (let i = 0; i < ORBIT_POINTS; i++) {
+            const futureTime = new Date(now.getTime() + i * ORBIT_STEP_MS);
+            const futureGmst = gstime(futureTime);
+            try {
+              const pv = propagate(satrec, futureTime);
+              if (!pv || typeof pv.position === 'boolean' || !pv.position) continue;
+              const geo = eciToGeodetic(pv.position, futureGmst);
+              orbitPath.push({
+                latitude: degreesLat(geo.latitude),
+                longitude: degreesLong(geo.longitude),
+                altitude: geo.height,
+              });
+            } catch { /* skip bad propagation point */ }
           }
+          cache.set(noradId, orbitPath);
         }
-        cache.set(noradId, orbitPath);
+        // Yield to browser between chunks
+        await new Promise<void>((r) => setTimeout(r, 0));
       }
-      orbitCacheRef.current = cache;
-      console.info(`[SAT] Computed orbit paths for ${cache.size} satellites`);
+
+      if (!cancelled) {
+        orbitCacheRef.current = cache;
+        console.info(`[SAT] Computed orbit paths for ${cache.size} satellites`);
+      }
     };
 
-    computeOrbits();
-    setOrbitsReady(true);
-    const timer = setInterval(computeOrbits, ORBIT_INTERVAL);
-    return () => { clearInterval(timer); setOrbitsReady(false); };
+    // Defer first computation by 2s so globe renders before we start heavy work
+    const initial = setTimeout(() => {
+      computeOrbitsAsync().then(() => { if (!cancelled) setOrbitsReady(true); });
+    }, 2000);
+
+    const timer = setInterval(() => computeOrbitsAsync(), ORBIT_INTERVAL);
+    return () => {
+      cancelled = true;
+      clearTimeout(initial);
+      clearInterval(timer);
+      setOrbitsReady(false);
+    };
   }, [enabled, tleGeneration]);
 
   // Propagate current positions — lightweight, runs frequently

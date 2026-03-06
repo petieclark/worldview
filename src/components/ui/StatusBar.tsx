@@ -17,6 +17,8 @@ interface StatusBarProps {
     earthquakes: number;
     cctv: number;
     ships: number;
+    trafficRoads?: number;
+    trafficVehicles?: number;
   };
   isMobile?: boolean;
 }
@@ -50,17 +52,21 @@ export default function StatusBar({ camera, shaderMode, dataStatus, isMobile = f
   const hdg = `${camera.heading.toFixed(1)}°`;
 
   // Compact coordinate format for mobile
-  const latShort = `${Math.abs(camera.latitude).toFixed(2)}°${camera.latitude >= 0 ? 'N' : 'S'}`;
-  const lonShort = `${Math.abs(camera.longitude).toFixed(2)}°${camera.longitude >= 0 ? 'E' : 'W'}`;
   const utcShort = clock.toISOString().slice(11, 19) + 'Z';
 
-  /* ── Mobile: compact single row ── */
+  /* ── Mobile: single-line with UTC clock + entity counts ── */
   if (isMobile) {
     return (
       <div className="fixed bottom-0 left-0 right-0 h-7 panel-glass flex items-center justify-between px-3 text-[9px] text-wv-muted z-50 select-none mobile-safe-bottom">
-        <span className="text-wv-cyan">{latShort} {lonShort}</span>
         <span className="text-wv-green glow-green font-bold tracking-wider">{utcShort}</span>
-        <span className="text-wv-text">{alt}</span>
+        <div className="flex gap-2">
+          {dataStatus.flights > 0 && <span>ACFT <span className="text-wv-green">{dataStatus.flights}</span></span>}
+          {dataStatus.satellites > 0 && <span>SAT <span className="text-wv-green">{dataStatus.satellites}</span></span>}
+          {dataStatus.earthquakes > 0 && <span>EQ <span className="text-wv-amber">{dataStatus.earthquakes}</span></span>}
+          {dataStatus.cctv > 0 && <span>CAM <span className="text-wv-red">{dataStatus.cctv}</span></span>}
+          {dataStatus.ships > 0 && <span>AIS <span className="text-wv-cyan">{dataStatus.ships}</span></span>}
+          {(dataStatus.trafficVehicles ?? 0) > 0 && <span>TRF <span className="text-wv-green">{dataStatus.trafficVehicles}</span></span>}
+        </div>
       </div>
     );
   }
@@ -106,6 +112,9 @@ export default function StatusBar({ camera, shaderMode, dataStatus, isMobile = f
         </span>
         <span>
           AIS <span className={dataStatus.ships > 0 ? 'text-wv-cyan' : 'text-wv-muted'}>{dataStatus.ships}</span>
+        </span>
+        <span>
+          TRF <span className={(dataStatus.trafficVehicles ?? 0) > 0 ? 'text-wv-green' : 'text-wv-muted'}>{dataStatus.trafficVehicles ?? 0}</span>
         </span>
         <span className="border-l border-wv-border pl-4">
           OPTICS <span className="text-wv-cyan uppercase">{shaderMode === 'none' ? 'STD' : shaderMode}</span>

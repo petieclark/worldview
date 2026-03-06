@@ -16,6 +16,11 @@ import { WebSocketServer } from 'ws';
 import NodeCache from 'node-cache';
 import { createServer } from 'http';
 import { SYDNEY_ROADS } from './data/sydneyRoads.js';
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+import { existsSync } from 'fs';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -94,51 +99,22 @@ app.get('/api/satellites', async (req, res) => {
       return;
     }
 
-    // Primary: tle.ivanstanojevic.me (free, no auth required)
-    const searchMap = {
-      stations: 'ISS',
-      active: '',
-      starlink: 'STARLINK',
-      'gps-ops': 'GPS',
-      weather: 'NOAA',
-    };
-    const searchTerm = searchMap[group] ?? group;
-    const pageSize = 100;
-
+    // CelesTrak is the authoritative source — fetch directly
+    // tle.ivanstanojevic.me is unreliable for non-search queries
     let tleText = '';
-
-    try {
-      const apiRes = await fetch(
-        `https://tle.ivanstanojevic.me/api/tle/?search=${encodeURIComponent(searchTerm)}&page_size=${pageSize}&sort=popularity&sort-dir=desc`
-      );
-      if (!apiRes.ok) throw new Error(`TLE API HTTP ${apiRes.status}`);
-      const data = await apiRes.json();
-
-      // Convert JSON to 3-line TLE text format for the frontend parser
-      const lines = [];
-      for (const sat of data.member || []) {
-        if (sat.name && sat.line1 && sat.line2) {
-          lines.push(sat.name, sat.line1, sat.line2);
-        }
+    const celestrakRes = await fetch(
+      `https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`,
+      {
+        headers: {
+          'User-Agent': 'WorldView-Satellite-Tracker/1.0 (educational project)',
+          'Accept': 'text/plain',
+        },
       }
-      tleText = lines.join('\n');
-      console.log(`[SAT] Fetched ${(data.member || []).length} satellites from tle.ivanstanojevic.me for "${searchTerm}"`);
-    } catch (primaryErr) {
-      console.warn('[SAT] Primary TLE API failed, trying CelesTrak fallback:', primaryErr.message);
-      // Fallback: CelesTrak
-      const celestrakRes = await fetch(
-        `https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=TLE`,
-        {
-          headers: {
-            'User-Agent': 'WorldView-Satellite-Tracker/1.0 (educational project)',
-            'Accept': 'text/plain',
-          },
-        }
-      );
-      if (!celestrakRes.ok) throw new Error(`CelesTrak HTTP ${celestrakRes.status}`);
-      tleText = await celestrakRes.text();
-      console.log(`[SAT] Fetched TLE data from CelesTrak fallback for group: ${group}`);
-    }
+    );
+    if (!celestrakRes.ok) throw new Error(`CelesTrak HTTP ${celestrakRes.status}`);
+    tleText = await celestrakRes.text();
+    const satCount = tleText.split('\n').filter(l => l.trim().startsWith('1 ')).length;
+    console.log(`[SAT] Fetched ${satCount} satellites from CelesTrak for group: ${group}`);
 
     cache.set(cacheKey, tleText, 7200); // Cache 2 hours
     res.type('text/plain').send(tleText);
@@ -188,6 +164,14 @@ app.get('/api/traffic/roads', async (req, res) => {
     }
 
     const bbox = { south: parseFloat(south), west: parseFloat(west), north: parseFloat(north), east: parseFloat(east) };
+
+    // Reject oversized bboxes — anything > 0.5° on a side would pull too many segments
+    const bboxWidth = Math.abs(bbox.east - bbox.west);
+    const bboxHeight = Math.abs(bbox.north - bbox.south);
+    if (bboxWidth > 0.5 || bboxHeight > 0.5) {
+      return res.json({ roads: [], cached: false, source: 'bbox-too-large' });
+    }
+
     const cacheKey = `traffic-roads:${south},${west},${north},${east}`;
 
     // Check cache first
@@ -237,14 +221,11 @@ app.get('/api/traffic/roads', async (req, res) => {
  */
 async function fetchFromOverpass(bbox) {
   const query = `
-[out:json][timeout:10];
+[out:json][timeout:10][maxsize:10000000];
 way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential)$"]
   (${bbox.south},${bbox.west},${bbox.north},${bbox.east});
 out geom;
 `;
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout — fail fast, fallback handles rest
 
   const OVERPASS_SERVERS = [
     'https://overpass-api.de/api/interpreter',
@@ -254,6 +235,9 @@ out geom;
   let overpassData;
   let lastErr;
   for (const serverUrl of OVERPASS_SERVERS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout per server
+
     try {
       const overpassRes = await fetch(serverUrl, {
         method: 'POST',
@@ -585,9 +569,17 @@ async function collectAISBurst(apiKey, durationMs = 20000) {
   const vessels = new Map(); // MMSI → vessel data (dedup, keeps latest)
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(Array.from(vessels.values()));
+    };
+
     const timeout = setTimeout(() => {
       try { ws.close(); } catch { /* ok */ }
-      resolve(Array.from(vessels.values()));
+      finish();
     }, durationMs);
 
     let ws;
@@ -673,14 +665,11 @@ async function collectAISBurst(apiKey, durationMs = 20000) {
 
     ws.on('error', (err) => {
       console.error('[SHIPS] AISStream WebSocket error:', err.message);
-      clearTimeout(timeout);
-      // Resolve with whatever we have so far rather than rejecting
-      resolve(Array.from(vessels.values()));
+      finish();
     });
 
     ws.on('close', () => {
-      clearTimeout(timeout);
-      resolve(Array.from(vessels.values()));
+      finish();
     });
   });
 }
@@ -1102,6 +1091,17 @@ async function startFlightPolling(bbox) {
 
 // ─── Export for Vercel Serverless ──────────────────────────────
 export { app };
+// ─── Serve production build ────────────────────────────────────
+// When dist/ exists, serve it as static files and fall through to index.html
+// for client-side routing. In dev mode (no dist/), Vite handles the frontend.
+const distPath = join(__dirname, '..', 'dist');
+if (existsSync(distPath)) {
+  app.use(express.static(distPath, { maxAge: '1h' }));
+  app.get('/{*path}', (_req, res) => {
+    res.sendFile(join(distPath, 'index.html'));
+  });
+}
+
 export default app;
 
 // ─── Start (standalone mode only) ─────────────────────────────

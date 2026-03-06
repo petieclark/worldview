@@ -3,7 +3,7 @@ import type { TrackedEntityInfo } from '../globe/EntityClickHandler';
 
 interface TrackedEntityPanelProps {
   trackedEntity: TrackedEntityInfo | null;
-  onUnlock?: () => void;
+  onUnlock: () => void;
   isMobile?: boolean;
 }
 
@@ -53,6 +53,48 @@ function flightAwareUrl(registration: string): string {
   return `https://www.flightaware.com/live/flight/${registration.replace(/-/g, '')}`;
 }
 
+function panelFieldsFor(entityType: TrackedEntityInfo['entityType'], details: Record<string, string>) {
+  const pick = (...keys: string[]) => keys
+    .map((key) => [key, details[key]] as const)
+    .filter(([, value]) => value && value !== 'N/A');
+
+  switch (entityType) {
+    case 'aircraft':
+      return [
+        ...pick('Callsign', 'Registration'),
+        ...pick('Aircraft', 'Operator'),
+        ...pick('Route', 'Altitude'),
+        ...pick('Speed', 'Heading'),
+        ...pick('Squawk', 'ICAO24'),
+      ];
+    case 'ship':
+      return [
+        ...pick('Name', 'Flag'),
+        ...pick('Type', 'Status'),
+        ...pick('Speed', 'Heading'),
+        ...pick('Destination', 'Size'),
+        ...pick('MMSI', 'IMO'),
+      ];
+    case 'satellite':
+      return [
+        ...pick('NORAD ID', 'Altitude'),
+        ...pick('Lat', 'Lon'),
+      ];
+    case 'cctv':
+      return [
+        ...pick('Source', 'Country'),
+        ...pick('Region', 'Status'),
+      ];
+    case 'earthquake':
+      return [
+        ...pick('Magnitude', 'Depth'),
+        ...pick('Location', 'Time'),
+      ];
+    default:
+      return Object.entries(details);
+  }
+}
+
 export default function TrackedEntityPanel({ trackedEntity, onUnlock, isMobile = false }: TrackedEntityPanelProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -62,6 +104,7 @@ export default function TrackedEntityPanel({ trackedEntity, onUnlock, isMobile =
   const icon = TYPE_ICONS[trackedEntity.entityType];
   const label = TYPE_LABELS[trackedEntity.entityType];
   const colorClass = TYPE_COLORS[trackedEntity.entityType];
+  const panelFields = panelFieldsFor(trackedEntity.entityType, details);
 
   /* ── Mobile: compact tracking bar, tap to expand ── */
   if (isMobile) {
@@ -89,10 +132,10 @@ export default function TrackedEntityPanel({ trackedEntity, onUnlock, isMobile =
           </button>
 
           {/* Expanded detail section */}
-          {expanded && Object.keys(details).length > 0 && (
+          {expanded && panelFields.length > 0 && (
             <div className="px-3 pb-2 pt-1 border-t border-wv-cyan/10">
               <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                {Object.entries(details).map(([key, value]) => (
+                {panelFields.map(([key, value]) => (
                   <div key={key} className="flex justify-between gap-1">
                     <span className="text-[9px] font-mono text-wv-muted uppercase truncate">{key}</span>
                     <span className="text-[10px] font-mono text-wv-cyan tabular-nums text-right truncate">{value}</span>
@@ -145,9 +188,9 @@ export default function TrackedEntityPanel({ trackedEntity, onUnlock, isMobile =
         </div>
 
         {/* Detail grid */}
-        {Object.keys(details).length > 0 && (
+        {panelFields.length > 0 && (
           <div className="grid grid-cols-2 gap-x-4 gap-y-1 mt-2 pt-2 border-t border-wv-cyan/10">
-            {Object.entries(details).map(([key, value]) => {
+            {panelFields.map(([key, value]) => {
               const isRegLink = trackedEntity.entityType === 'aircraft'
                 && key === 'Registration' && value && value !== 'N/A';
 

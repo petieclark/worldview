@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import { getHeadingForPosition } from './hooks/useTraffic';
 import { Viewer as CesiumViewer, Cartesian3, Math as CesiumMath, Entity as CesiumEntity } from 'cesium';
 import type { CameraFeed } from './types/camera';
 import GlobeViewer from './components/globe/GlobeViewer';
@@ -15,6 +16,7 @@ import StatusBar from './components/ui/StatusBar';
 import IntelFeed from './components/ui/IntelFeed';
 import AudioToggle from './components/ui/AudioToggle';
 import CCTVPanel from './components/ui/CCTVPanel';
+import CCTVFeedModal from './components/ui/CCTVFeedModal';
 import Crosshair from './components/ui/Crosshair';
 import TrackedEntityPanel from './components/ui/TrackedEntityPanel';
 import SplashScreen from './components/ui/SplashScreen';
@@ -81,7 +83,7 @@ function App() {
   const [booted, setBooted] = useState(false);
 
   // State: shader mode
-  const [shaderMode, setShaderMode] = useState<ShaderMode>('crt');
+  const [shaderMode, setShaderMode] = useState<ShaderMode>('none');
 
   // State: map tiles (google 3D vs OSM for testing)
   const [mapTiles, setMapTiles] = useState<'google' | 'osm'>('google');
@@ -98,7 +100,9 @@ function App() {
 
   // State: CCTV country filter
   const [cctvCountryFilter, setCctvCountryFilter] = useState('ALL');
+  const [cctvRegionFilter, setCctvRegionFilter] = useState('ALL');
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
+  const [cctvModalCamera, setCctvModalCamera] = useState<CameraFeed | null>(null);
 
   // State: flight sub-toggles
   const [showPaths, setShowPaths] = useState(false);
@@ -107,6 +111,7 @@ function App() {
   // State: satellite sub-toggles
   const [showSatPaths, setShowSatPaths] = useState(false);
   const [satCategoryFilter, setSatCategoryFilter] = useState<Record<SatelliteCategory, boolean>>(DEFAULT_SATELLITE_FILTER);
+  const [satGroups, setSatGroups] = useState<string[]>(['visual']);
 
   // State: camera position
   const [camera, setCamera] = useState({
@@ -134,9 +139,14 @@ function App() {
 
   const handleTrackEntity = useCallback((info: TrackedEntityInfo | null) => {
     setTrackedEntity(info);
-    // When tracking something else or clearing, clean up CCTV entity
     if (!info || info.entityType !== 'cctv') {
       cleanupCctvEntity();
+    }
+    // Auto-enable satellite orbit path when locking onto a satellite, reset on unlock
+    if (info?.entityType === 'satellite') {
+      setShowSatPaths(true);
+    } else if (!info) {
+      setShowSatPaths(false);
     }
   }, [cleanupCctvEntity]);
 
@@ -148,7 +158,7 @@ function App() {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
     viewer.trackedEntity = undefined;
-    setTrackedEntity(null);
+    handleTrackEntity(null);
     viewer.camera.flyTo({
       destination: Cartesian3.fromDegrees(151.2093, -33.8688, 20_000_000),
       orientation: {
@@ -158,11 +168,11 @@ function App() {
       },
       duration: 2,
     });
-  }, []);
+  }, [handleTrackEntity]);
 
   // Data hooks
   const { earthquakes, feedItems: eqFeedItems } = useEarthquakes(layers.earthquakes);
-  const { satellites, feedItems: satFeedItems } = useSatellites(layers.satellites);
+  const { satellites, feedItems: satFeedItems } = useSatellites(layers.satellites, satGroups);
   const { flights: flightsGlobal, feedItems: fltFeedItems } = useFlights(layers.flights);
   const { flightsLive } = useFlightsLive(
     layers.flights,
@@ -186,7 +196,8 @@ function App() {
     totalOnline: cctvOnline,
     totalCameras: cctvTotal,
     availableCountries: cctvCountries,
-  } = useCameras(layers.cctv, cctvCountryFilter);
+    availableRegions: cctvRegions,
+  } = useCameras(layers.cctv, cctvCountryFilter, cctvRegionFilter);
 
   // Geolocation hook — browser GPS (consent) + IP fallback
   const { location: geoLocation, status: geoStatus, locate: geoLocate } = useGeolocation();
@@ -201,7 +212,7 @@ function App() {
     const flyAltitude = geoLocation.source === 'gps' ? 5_000 : 200_000;
 
     viewer.trackedEntity = undefined;
-    setTrackedEntity(null);
+    queueMicrotask(() => handleTrackEntity(null));
     viewer.camera.flyTo({
       destination: Cartesian3.fromDegrees(
         geoLocation.longitude,
@@ -215,7 +226,7 @@ function App() {
       },
       duration: 2.5,
     });
-  }, [geoLocation, geoStatus]);
+  }, [geoLocation, geoStatus, handleTrackEntity]);
 
   // Smart layer swap: live (adsb.fi 5s) replaces global (FR24 30s) for matching aircraft.
   // Global aircraft outside the live region remain visible. Zero duplicates guaranteed.
@@ -256,8 +267,36 @@ function App() {
     return [...globalOnly, ...enrichedLive];
   }, [flightsGlobal, flightsLive]);
 
+  const trafficVehiclesWithHeading = useMemo(
+    () => trafficVehicles.map((vehicle) => {
+      const road = trafficRoads.find((candidate) => candidate.id === vehicle.roadId);
+      return {
+        ...vehicle,
+        heading: road ? getHeadingForPosition(road, vehicle.distanceAlongRoad) : vehicle.heading,
+      };
+    }),
+    [trafficVehicles, trafficRoads],
+  );
+
   // Combine intel feed items
-  const allFeedItems: IntelFeedItem[] = [...fltFeedItems, ...satFeedItems, ...eqFeedItems, ...cctvFeedItems, ...shipFeedItems];
+  const trafficFeedItems = useMemo<IntelFeedItem[]>(() => {
+    if (!layers.traffic || trafficRoads.length === 0) return [];
+    return [{
+      id: `traffic-${trafficRoads.length}-${trafficVehicles.length}`,
+      time: new Date().toISOString().slice(11, 19),
+      type: 'system',
+      message: `${trafficRoads.length} road segments active • ${trafficVehicles.length} vehicle traces`,
+    }];
+  }, [layers.traffic, trafficRoads.length, trafficVehicles.length]);
+
+  const allFeedItems: IntelFeedItem[] = [
+    ...fltFeedItems,
+    ...satFeedItems,
+    ...eqFeedItems,
+    ...cctvFeedItems,
+    ...shipFeedItems,
+    ...trafficFeedItems,
+  ];
 
   // Handlers
   const handleCameraChange = useCallback(
@@ -354,6 +393,15 @@ function App() {
     setSatCategoryFilter((prev) => ({ ...prev, [category]: !prev[category] }));
   }, [audio]);
 
+  const handleSatGroupToggle = useCallback((group: string) => {
+    audio.play('click');
+    setSatGroups((prev) =>
+      prev.includes(group)
+        ? prev.filter((g) => g !== group)
+        : [...prev, group]
+    );
+  }, [audio]);
+
   // Stable altitude filter ref to avoid unnecessary re-renders
   const stableAltitudeFilter = useMemo(() => altitudeFilter, [
     altitudeFilter.cruise, altitudeFilter.high, altitudeFilter.mid,
@@ -396,7 +444,7 @@ function App() {
         />
         <TrafficLayer
           roads={trafficRoads}
-          vehicles={trafficVehicles}
+          vehicles={trafficVehiclesWithHeading}
           visible={layers.traffic}
           showRoads={true}
           showVehicles={true}
@@ -416,7 +464,11 @@ function App() {
 
       {/* Tactical UI Overlay */}
       <Crosshair />
-      <TrackedEntityPanel trackedEntity={trackedEntity} isMobile={isMobile} />
+      <TrackedEntityPanel
+        trackedEntity={trackedEntity}
+        onUnlock={handleResetView}
+        isMobile={isMobile}
+      />
       <OperationsPanel
         shaderMode={shaderMode}
         onShaderChange={(mode) => { audio.play('shaderSwitch'); setShaderMode(mode); }}
@@ -433,6 +485,8 @@ function App() {
         onShowSatPathsToggle={() => { audio.play('click'); setShowSatPaths((p) => !p); }}
         satCategoryFilter={satCategoryFilter}
         onSatCategoryToggle={handleSatCategoryToggle}
+        satGroups={satGroups}
+        onSatGroupToggle={handleSatGroupToggle}
         onResetView={() => { audio.play('click'); handleResetView(); }}
         onLocateMe={() => { audio.play('click'); geoLocate(); }}
         geoStatus={geoStatus}
@@ -447,12 +501,23 @@ function App() {
           totalOnline={cctvOnline}
           totalCameras={cctvTotal}
           availableCountries={cctvCountries}
+          availableRegions={cctvRegions}
           countryFilter={cctvCountryFilter}
+          regionFilter={cctvRegionFilter}
           selectedCameraId={selectedCameraId}
-          onCountryFilterChange={setCctvCountryFilter}
+          onCountryFilterChange={(code) => { setCctvCountryFilter(code); setCctvRegionFilter('ALL'); }}
+          onRegionFilterChange={setCctvRegionFilter}
           onSelectCamera={handleSelectCamera}
           onFlyToCamera={handleFlyToCamera}
+          onOpenFeed={setCctvModalCamera}
           isMobile={isMobile}
+        />
+      )}
+      {cctvModalCamera && (
+        <CCTVFeedModal
+          camera={cctvModalCamera}
+          onClose={() => setCctvModalCamera(null)}
+          onFlyToCamera={(cam) => { handleFlyToCamera(cam); setCctvModalCamera(null); }}
         />
       )}
       <StatusBar
@@ -465,6 +530,8 @@ function App() {
           earthquakes: earthquakes.length,
           cctv: cctvTotal,
           ships: ships.length,
+          trafficRoads: trafficRoads.length,
+          trafficVehicles: trafficVehiclesWithHeading.length,
         }}
       />
       <AudioToggle muted={audio.muted} onToggle={audio.toggleMute} isMobile={isMobile} />

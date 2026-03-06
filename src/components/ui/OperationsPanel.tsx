@@ -3,7 +3,6 @@ import type { ShaderMode } from '../../shaders/postprocess';
 import type { AltitudeBand } from '../layers/FlightLayer';
 import type { SatelliteCategory } from '../layers/SatelliteLayer';
 import type { GeoStatus } from '../../hooks/useGeolocation';
-import MobileModal from './MobileModal';
 
 interface OperationsPanelProps {
   shaderMode: ShaderMode;
@@ -29,6 +28,8 @@ interface OperationsPanelProps {
   onShowSatPathsToggle: () => void;
   satCategoryFilter: Record<SatelliteCategory, boolean>;
   onSatCategoryToggle: (category: SatelliteCategory) => void;
+  satGroups: string[];
+  onSatGroupToggle: (group: string) => void;
   onResetView: () => void;
   onLocateMe: () => void;
   geoStatus: GeoStatus;
@@ -64,6 +65,14 @@ const SATELLITE_CATEGORIES: { category: SatelliteCategory; label: string; colour
   { category: 'other', label: 'OTHER', colour: 'text-[#39FF14]', dotColour: 'bg-[#39FF14]', icon: '🛰' },
 ];
 
+const SATELLITE_GROUPS: { value: string; label: string; warn?: string }[] = [
+  { value: 'visual', label: 'VISIBLE' },
+  { value: 'stations', label: 'STATIONS' },
+  { value: 'gps-ops', label: 'GPS' },
+  { value: 'weather', label: 'WEATHER' },
+  { value: 'starlink', label: 'STARLINK', warn: 'HIGH LOAD' },
+];
+
 export default function OperationsPanel({
   shaderMode,
   onShaderChange,
@@ -80,6 +89,8 @@ export default function OperationsPanel({
   onShowSatPathsToggle,
   satCategoryFilter,
   onSatCategoryToggle,
+  satGroups,
+  onSatGroupToggle,
   onResetView,
   onLocateMe,
   geoStatus,
@@ -266,6 +277,32 @@ export default function OperationsPanel({
               </button>
             ))}
           </div>
+          <div className="text-[8px] text-wv-muted tracking-widest uppercase mt-2 mb-1 px-1">Data Source</div>
+          <div className="flex flex-wrap gap-0.5">
+            {SATELLITE_GROUPS.map(({ value, label, warn }) => {
+              const isOn = satGroups.includes(value);
+              return (
+                <button
+                  key={value}
+                  onClick={() => onSatGroupToggle(value)}
+                  className={`
+                    flex items-center gap-1 px-2 py-1 rounded text-[9px]
+                    transition-all duration-200
+                    ${isMobile ? 'min-h-[40px]' : ''}
+                    ${isOn
+                      ? 'text-wv-cyan bg-wv-cyan/10 ring-1 ring-wv-cyan/30'
+                      : 'text-wv-muted/40 hover:text-wv-muted hover:bg-white/5'
+                    }
+                  `}
+                >
+                  <span className="tracking-wider">{label}</span>
+                  {isOn && warn && (
+                    <span className="text-[7px] text-wv-amber animate-pulse">{warn}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -310,21 +347,21 @@ export default function OperationsPanel({
     </>
   );
 
-  /* ── Mobile: FAB + full-screen modal ── */
+  /* ── Mobile: FAB + bottom sheet drawer ── */
   if (isMobile) {
     return (
       <>
-        {/* Floating Action Button */}
+        {/* Floating Action Button — bottom-left */}
         <button
-          onClick={() => setMobileOpen(true)}
-          className="fixed top-3 left-3 z-40 w-11 h-11 rounded-lg panel-glass
+          onClick={() => setMobileOpen((o) => !o)}
+          className="fixed bottom-10 left-3 z-40 w-12 h-12 rounded-lg panel-glass
                      flex items-center justify-center
                      text-wv-green hover:bg-white/10 transition-colors
-                     select-none active:scale-95"
-          aria-label="Open operations panel"
+                     select-none active:scale-95 min-h-[44px] min-w-[44px]"
+          aria-label="Toggle operations panel"
         >
-          <span className="text-lg">⚙</span>
-          {activeLayerCount > 0 && (
+          <span className="text-lg">{mobileOpen ? '✕' : '⚙'}</span>
+          {!mobileOpen && activeLayerCount > 0 && (
             <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-wv-green
                              text-[8px] text-wv-black font-bold flex items-center justify-center">
               {activeLayerCount}
@@ -332,15 +369,25 @@ export default function OperationsPanel({
           )}
         </button>
 
-        <MobileModal
-          open={mobileOpen}
-          onClose={() => setMobileOpen(false)}
-          title="Operations"
-          icon="⚙"
-          accent="bg-wv-green"
-        >
-          {panelContent}
-        </MobileModal>
+        {/* Bottom sheet drawer */}
+        {mobileOpen && (
+          <div
+            className="fixed bottom-0 left-0 right-0 z-40 panel-glass rounded-t-xl border-t border-wv-border
+                       max-h-[60vh] overflow-y-auto select-none"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+          >
+            {/* Handle bar */}
+            <div className="flex justify-center py-2">
+              <div className="w-10 h-1 rounded-full bg-wv-muted/40" />
+            </div>
+            {/* Header */}
+            <div className="px-3 pb-2 flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-wv-green animate-pulse" />
+              <span className="text-[10px] text-wv-muted tracking-widest uppercase">Operations</span>
+            </div>
+            {panelContent}
+          </div>
+        )}
       </>
     );
   }

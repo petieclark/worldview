@@ -11,18 +11,7 @@ const BOOT_LINES = [
   'WORLDVIEW TACTICAL INTELLIGENCE SYSTEM',
   '═════════════════════════════════════',
   '',
-  'INITIALISING CESIUM 3D ENGINE............ OK',
-  'LOADING GOOGLE PHOTOREALISTIC 3D TILES.. OK',
-  'CONNECTING OPENSKY NETWORK.............. OK',
-  'LOADING CELESTRAK SATELLITE DATA........ OK',
-  'CONNECTING USGS SEISMIC FEED............ OK',
-  'CONNECTING GLOBAL CCTV NETWORK.......... OK',
-  'COMPILING POST-PROCESSING SHADERS....... OK',
-  'BUILDING TACTICAL DISPLAY OVERLAY....... OK',
-  '',
   'ALL SYSTEMS NOMINAL',
-  '',
-  '▶ PRESS ANY KEY TO ENTER',
 ];
 
 /** Pick the right sound effect based on line content. */
@@ -38,12 +27,11 @@ function getSoundForLine(line: string): SoundEffect | null {
 }
 
 /** Typing speed per character for lines that use the typewriter effect. */
-const CHAR_SPEED = 12; // ms per character
+const CHAR_SPEED = 6; // ms per character
 
 export default function SplashScreen({ onComplete, audio }: SplashScreenProps) {
   const [visibleLines, setVisibleLines] = useState(0);
   const [typedChars, setTypedChars] = useState(0); // chars revealed in the current line
-  const [ready, setReady] = useState(false);
   const soundPlayedRef = useRef<Set<number>>(new Set());
 
   // Current line being typed
@@ -87,7 +75,7 @@ export default function SplashScreen({ onComplete, audio }: SplashScreenProps) {
     }
 
     // Line fully typed — pause, then move to the next
-    const pauseMs = line.includes('NOMINAL') ? 400 : line.includes('WORLDVIEW') ? 300 : 120;
+    const pauseMs = line.includes('NOMINAL') ? 200 : line.includes('WORLDVIEW') ? 150 : 60;
     const timer = setTimeout(() => {
       setTypedChars(0);
       setVisibleLines((v) => v + 1);
@@ -95,19 +83,17 @@ export default function SplashScreen({ onComplete, audio }: SplashScreenProps) {
     return () => clearTimeout(timer);
   }, [visibleLines, typedChars]);
 
-  // All lines done — ready to enter
-  useEffect(() => {
-    if (visibleLines >= BOOT_LINES.length && !ready) {
-      setReady(true);
-    }
-  }, [visibleLines, ready]);
+  const ready = visibleLines >= BOOT_LINES.length;
 
   useEffect(() => {
     if (!ready) return;
+    // Auto-proceed after 1s, or immediately on any interaction
+    const autoTimer = setTimeout(() => onComplete(), 1000);
     const handler = () => onComplete();
     window.addEventListener('keydown', handler);
     window.addEventListener('click', handler);
     return () => {
+      clearTimeout(autoTimer);
       window.removeEventListener('keydown', handler);
       window.removeEventListener('click', handler);
     };

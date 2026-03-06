@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import {
   Viewer as CesiumViewer,
   Cartesian3,
@@ -7,11 +7,13 @@ import {
   Math as CesiumMath,
   PostProcessStage,
   GoogleMaps,
-  OpenStreetMapImageryProvider,
+
+  UrlTemplateImageryProvider,
   createGooglePhotorealistic3DTileset,
 } from 'cesium';
 import { Viewer, Globe, Scene, Camera, useCesium } from 'resium';
 import EntityClickHandler from './EntityClickHandler';
+import LabelsLayer from '../layers/LabelsLayer';
 import type { TrackedEntityInfo } from './EntityClickHandler';
 import {
   CRT_SHADER,
@@ -53,21 +55,26 @@ const CONTEXT_OPTIONS = {
     alpha: false,
     depth: true,
     stencil: false,
-    antialias: true,
+    antialias: false, // disable MSAA — significant GPU savings, resolutionScale handles quality
     preserveDrawingBuffer: true,
   },
 };
 const SCENE_BG_COLOR = new Color(0.04, 0.04, 0.04, 1.0);
 
-/** Apply OpenStreetMap imagery to the viewer as a fallback */
+/** Apply CartoDB Voyager imagery (clean labels + terrain) */
 function applyOSM(viewer: CesiumViewer) {
   if (viewer.isDestroyed()) return;
-  const osmProvider = new OpenStreetMapImageryProvider({
-    url: 'https://tile.openstreetmap.org/',
-  });
   viewer.imageryLayers.removeAll();
-  viewer.imageryLayers.addImageryProvider(osmProvider);
+  // CartoDB Voyager: much cleaner country/city labels than plain OSM
+  const cartoProvider = new UrlTemplateImageryProvider({
+    url: 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',
+    credit: '© OpenStreetMap contributors © CARTO',
+    maximumLevel: 18,
+  });
+  viewer.imageryLayers.addImageryProvider(cartoProvider);
 }
+
+
 
 /**
  * Inner component that lives inside <Viewer> so it can use useCesium().
@@ -133,19 +140,23 @@ function ShaderManager({ shaderMode }: { shaderMode: ShaderMode }) {
 
 export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onViewerReady, onTrackEntity, onCctvClick, children }: GlobeViewerProps) {
   const viewerRef = useRef<CesiumViewer | null>(null);
-  const [google3dReady, setGoogle3dReady] = useState(false);
-  const google3dTilesetRef = useRef<any>(null);
+  const google3dTilesetRef = useRef<unknown>(null);
+  const cameraListenerRef = useRef<(() => void) | null>(null);
 
   // Apply Google 3D Tiles on viewer ready
   const handleViewerReady = useCallback(async (viewer: CesiumViewer) => {
     viewerRef.current = viewer;
 
+    // ── Performance settings ───────────────────────────────────────
+    // Render at 85% resolution — big GPU savings, barely noticeable visually
+    viewer.resolutionScale = 0.85;
+
     // Configure globe defaults
     const globe = viewer.scene.globe;
     if (globe) {
-      globe.baseColor = Color.BLACK;
+      globe.baseColor = new Color(0.05, 0.05, 0.05, 1.0); // very dark, not pure black
       globe.depthTestAgainstTerrain = true;
-      globe.showGroundAtmosphere = true;
+      globe.showGroundAtmosphere = false; // expensive, skip it
       globe.translucency.enabled = false;
       globe.translucency.frontFaceAlpha = 1.0;
       globe.translucency.backFaceAlpha = 1.0;
@@ -154,15 +165,16 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
     // Only attempt Google tiles if mapTiles === 'google'
     if (mapTiles === 'google' && GOOGLE_API_KEY) {
       try {
-        // Clear imagery & hide the globe so its black surface doesn't bleed
-        // through gaps in the Google 3D tileset
+        // Hide the globe — Google 3D tileset covers it entirely
         viewer.imageryLayers.removeAll();
         if (globe) globe.show = false;
+
         const tileset = await createGooglePhotorealistic3DTileset();
         if (!viewer.isDestroyed()) {
+          // Tune tileset for performance — higher SSE = fewer tiles = faster pan
+          tileset.maximumScreenSpaceError = 32;
           viewer.scene.primitives.add(tileset);
           google3dTilesetRef.current = tileset;
-          setGoogle3dReady(true);
         }
       } catch (err) {
         console.warn('Google 3D Tiles failed to load — falling back to OSM.', err);
@@ -186,7 +198,10 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
     });
 
     // Camera move listener — report position to parent
-    viewer.camera.changed.addEventListener(() => {
+    if (cameraListenerRef.current) {
+      viewer.camera.changed.removeEventListener(cameraListenerRef.current);
+    }
+    const handleCameraChanged = () => {
       if (!onCameraChange || viewer.isDestroyed()) return;
       const carto = viewer.camera.positionCartographic;
       onCameraChange(
@@ -196,9 +211,11 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
         CesiumMath.toDegrees(viewer.camera.heading),
         CesiumMath.toDegrees(viewer.camera.pitch),
       );
-    });
-    // Lower the threshold so it fires more frequently
-    viewer.camera.percentageChanged = 0.01;
+    };
+    cameraListenerRef.current = handleCameraChanged;
+    viewer.camera.changed.addEventListener(handleCameraChanged);
+    // Fire camera events at 5% movement threshold — reduces React re-renders during pan
+    viewer.camera.percentageChanged = 0.05;
 
     onViewerReady?.(viewer);
   }, [onCameraChange, onViewerReady, mapTiles]);
@@ -210,17 +227,19 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
 
     const globe = viewer.scene.globe;
 
-    if (mapTiles === 'google' && !google3dReady && GOOGLE_API_KEY) {
+    if (mapTiles === 'google' && !google3dTilesetRef.current && GOOGLE_API_KEY) {
       // Switch to Google 3D Tiles — hide globe & strip OSM imagery
       viewer.imageryLayers.removeAll();
       if (globe) globe.show = false;
       (async () => {
         try {
+          viewer.imageryLayers.removeAll();
+          if (globe) globe.show = false;
           const tileset = await createGooglePhotorealistic3DTileset();
           if (!viewer.isDestroyed()) {
+            tileset.maximumScreenSpaceError = 32;
             viewer.scene.primitives.add(tileset);
             google3dTilesetRef.current = tileset;
-            setGoogle3dReady(true);
           }
         } catch (err) {
           console.warn('Google 3D Tiles failed, staying on OSM.', err);
@@ -236,11 +255,35 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
         } catch { /* already removed */ }
         google3dTilesetRef.current = null;
       }
-      setGoogle3dReady(false);
       if (globe) globe.show = true;
       applyOSM(viewer);
     }
-  }, [mapTiles, google3dReady]);
+  }, [mapTiles]);
+
+  useEffect(() => {
+    return () => {
+      const viewer = viewerRef.current;
+      if (!viewer || viewer.isDestroyed()) return;
+
+      if (cameraListenerRef.current) {
+        try {
+          viewer.camera.changed.removeEventListener(cameraListenerRef.current);
+        } catch {
+          // best effort cleanup
+        }
+        cameraListenerRef.current = null;
+      }
+
+      if (google3dTilesetRef.current) {
+        try {
+          viewer.scene.primitives.remove(google3dTilesetRef.current as never);
+        } catch {
+          // best effort cleanup
+        }
+        google3dTilesetRef.current = null;
+      }
+    };
+  }, []);
 
   return (
     <Viewer
@@ -278,6 +321,7 @@ export default function GlobeViewer({ shaderMode, mapTiles, onCameraChange, onVi
       <Camera />
       <ShaderManager shaderMode={shaderMode} />
       <EntityClickHandler onTrackEntity={onTrackEntity} onCctvClick={onCctvClick} />
+      <LabelsLayer visible={true} />
       {children}
     </Viewer>
   );

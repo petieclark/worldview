@@ -18,6 +18,74 @@ const SAT_COLOR_DEFAULT = Color.fromCssColorString('#39FF14');
 /** Satellite category type for filtering */
 export type SatelliteCategory = 'iss' | 'other';
 
+/* ─── shared 1 Hz propagation loop ─────────────────────────────── */
+
+/** Cached position + heading for a satellite, updated by the shared loop */
+interface SatCacheEntry {
+  posRef: { current: Cartesian3 };
+  headingRef: { current: number };
+  satrec: any;
+}
+
+/** Module-level registry: noradId → cache entry */
+const satRegistry = new Map<number, SatCacheEntry>();
+
+/** Whether the shared loop is running */
+let sharedLoopHandle: ReturnType<typeof setInterval> | null = null;
+
+/** Compute bearing in degrees from (lat1,lon1) to (lat2,lon2) */
+function computeBearing(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const lat1Rad = lat1 * Math.PI / 180;
+  const lat2Rad = lat2 * Math.PI / 180;
+  const y = Math.sin(dLon) * Math.cos(lat2Rad);
+  const x = Math.cos(lat1Rad) * Math.sin(lat2Rad) - Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.cos(dLon);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
+/** Run one propagation tick for all registered satellites */
+function propagateAll() {
+  const now = new Date();
+  const gmst = gstime(now);
+  const future = new Date(now.getTime() + 10_000);
+  const futureGmst = gstime(future);
+
+  for (const [, entry] of satRegistry) {
+    try {
+      const pv = propagate(entry.satrec, now);
+      if (pv && typeof pv.position !== 'boolean' && pv.position) {
+        const geo = eciToGeodetic(pv.position, gmst);
+        const lat = degreesLat(geo.latitude);
+        const lon = degreesLong(geo.longitude);
+        entry.posRef.current = Cartesian3.fromDegrees(lon, lat, geo.height * 1000);
+
+        // Compute heading from a position 10s in the future
+        const futurePV = propagate(entry.satrec, future);
+        if (futurePV && typeof futurePV.position !== 'boolean' && futurePV.position) {
+          const futureGeo = eciToGeodetic(futurePV.position, futureGmst);
+          entry.headingRef.current = computeBearing(
+            lat, lon,
+            degreesLat(futureGeo.latitude), degreesLong(futureGeo.longitude),
+          );
+        }
+      }
+    } catch { /* propagation error — keep previous cached position */ }
+  }
+}
+
+function startSharedLoop() {
+  if (sharedLoopHandle !== null) return;
+  propagateAll(); // immediate first tick
+  sharedLoopHandle = setInterval(propagateAll, 1000); // 1 Hz
+}
+
+function stopSharedLoopIfEmpty() {
+  if (satRegistry.size === 0 && sharedLoopHandle !== null) {
+    clearInterval(sharedLoopHandle);
+    sharedLoopHandle = null;
+  }
+}
+
 /* ─── satellite icon canvas ──────────────────────────────────────── */
 
 /** Create a white satellite silhouette on transparent canvas (32x32).
@@ -88,16 +156,6 @@ function getSatelliteIcon(): HTMLCanvasElement {
   return _satIcon;
 }
 
-/** Compute bearing in degrees from (lat1,lon1) to (lat2,lon2) */
-function computeBearing(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const lat1Rad = lat1 * Math.PI / 180;
-  const lat2Rad = lat2 * Math.PI / 180;
-  const y = Math.sin(dLon) * Math.cos(lat2Rad);
-  const x = Math.cos(lat1Rad) * Math.sin(lat2Rad) - Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.cos(dLon);
-  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
-}
-
 interface SatelliteLayerProps {
   satellites: SatellitePosition[];
   visible: boolean;
@@ -119,7 +177,7 @@ export default function SatelliteLayer({ satellites, visible, showPaths, categor
         if (!categoryFilter[category]) return null;
 
         const color = isISS ? SAT_COLOR_ISS : SAT_COLOR_DEFAULT;
-        const scale = isISS ? 0.6 : 0.35;
+        const scale = isISS ? 1.8 : 1.1;
 
         return <MemoSatelliteEntity key={sat.noradId} sat={sat} color={color} scale={scale} isISS={isISS} hideLabel={!!isTracking} showPaths={showPaths} isTracked={!!isTracking} />;
       })}
@@ -166,52 +224,43 @@ const MemoSatelliteEntity = memo(function SatelliteEntity({
   const [isFarSide, setIsFarSide] = useState(false);
   const isFarSideRef = useRef(false);
 
-  // Real-time position + heading via satellite.js propagation — throttled to 5 Hz
-  const satrecRef = useRef(sat.satrec);
-  satrecRef.current = sat.satrec;
+  // Cached position + heading refs — written by the shared loop, read by CallbackProperty
   const cachedPositionRef = useRef(Cartesian3.fromDegrees(sat.longitude, sat.latitude, sat.altitude * 1000));
-  const cachedHeadingRef = useRef(0); // degrees, 0=north
+  const cachedHeadingRef = useRef(0);
 
+  // Register with shared propagation loop
   useEffect(() => {
-    const updatePosition = () => {
-      try {
-        const now = new Date();
-        const gmst = gstime(now);
-        const pv = propagate(satrecRef.current, now);
-        if (pv && typeof pv.position !== 'boolean' && pv.position) {
-          const geo = eciToGeodetic(pv.position, gmst);
-          const lat = degreesLat(geo.latitude);
-          const lon = degreesLong(geo.longitude);
-          cachedPositionRef.current = Cartesian3.fromDegrees(lon, lat, geo.height * 1000);
+    satRegistry.set(sat.noradId, {
+      posRef: cachedPositionRef,
+      headingRef: cachedHeadingRef,
+      satrec: sat.satrec,
+    });
+    startSharedLoop();
 
-          // Compute heading from a position 10s in the future
-          const future = new Date(now.getTime() + 10_000);
-          const futureGmst = gstime(future);
-          const futurePV = propagate(satrecRef.current, future);
-          if (futurePV && typeof futurePV.position !== 'boolean' && futurePV.position) {
-            const futureGeo = eciToGeodetic(futurePV.position, futureGmst);
-            cachedHeadingRef.current = computeBearing(
-              lat, lon,
-              degreesLat(futureGeo.latitude), degreesLong(futureGeo.longitude),
-            );
-          }
-
-          // Far-side occlusion check — hide satellite when behind the globe
-          if (viewer && !viewer.isDestroyed()) {
-            const occluder = new EllipsoidalOccluder(Ellipsoid.WGS84, viewer.camera.positionWC);
-            const hidden = !occluder.isPointVisible(cachedPositionRef.current);
-            if (hidden !== isFarSideRef.current) {
-              isFarSideRef.current = hidden;
-              setIsFarSide(hidden);
-            }
-          }
-        }
-      } catch { /* propagation error — keep previous cached position */ }
+    return () => {
+      satRegistry.delete(sat.noradId);
+      stopSharedLoopIfEmpty();
     };
-    updatePosition(); // immediate first propagation
-    const handle = setInterval(updatePosition, 200); // 5 Hz
-    return () => clearInterval(handle);
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sat.noradId, sat.satrec]);
+
+  // Far-side occlusion check — run at low frequency (1Hz via separate timer)
+  useEffect(() => {
+    if (!viewer || viewer.isDestroyed()) return;
+    const checkOcclusion = () => {
+      if (!viewer || viewer.isDestroyed()) return;
+      try {
+        const occluder = new EllipsoidalOccluder(Ellipsoid.WGS84, viewer.camera.positionWC);
+        const hidden = !occluder.isPointVisible(cachedPositionRef.current);
+        if (hidden !== isFarSideRef.current) {
+          isFarSideRef.current = hidden;
+          setIsFarSide(hidden);
+        }
+      } catch { /* ignore */ }
+    };
+    checkOcclusion();
+    const handle = setInterval(checkOcclusion, 1000);
+    return () => clearInterval(handle);
   }, [sat.noradId, viewer]);
 
   const positionProperty = useMemo(() => {
@@ -247,7 +296,7 @@ const MemoSatelliteEntity = memo(function SatelliteEntity({
           alignedAxis={Cartesian3.UNIT_Z}
           horizontalOrigin={HorizontalOrigin.CENTER}
           verticalOrigin={VerticalOrigin.CENTER}
-          scaleByDistance={new NearFarScalar(1e5, 1.5, 1e8, 0.3)}
+          scaleByDistance={new NearFarScalar(1e5, 2.0, 1e8, 0.6)}
         />
         <LabelGraphics
           show={!hideLabel}
