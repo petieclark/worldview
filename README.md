@@ -1,26 +1,47 @@
-# WorldView
+# 🌍 WorldView — Tactical Intelligence Globe
+
+**A self-hostable real-time 3D tactical globe for global situational awareness.**
 
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=000)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=fff)
 ![Vite](https://img.shields.io/badge/Vite-7-646CFF?logo=vite&logoColor=fff)
 ![CesiumJS](https://img.shields.io/badge/CesiumJS-3D%20Globe-6CADDF)
 ![Express](https://img.shields.io/badge/Express-5-000000?logo=express)
+[![Live Demo](https://img.shields.io/badge/Live-satellite.petieclark.com-22c55e)](https://satellite.petieclark.com)
 ![License](https://img.shields.io/badge/License-ISC-blue)
 
-WorldView is a self-hostable tactical intelligence globe built with React, TypeScript, CesiumJS, and an Express backend. It puts real-time or near-real-time flights, satellites, ships, earthquakes, traffic, and CCTV sources onto a tactical 3D globe interface.
+WorldView renders live global intelligence on an interactive 3D CesiumJS globe — flights dead-reckoning at 60fps, satellite orbits computed from live TLEs, real-time AIS ship positions, earthquake events, CCTV feeds, and more — all on a single deployable Node + React app.
+
+> 🌐 **Live deployment:** [satellite.petieclark.com](https://satellite.petieclark.com)
+
+---
 
 ## Screenshot
 
-> Screenshot placeholder: replace this section with a production-style globe screenshot showing the Cesium map, tactical overlays, intel feed, and tracking UI.
+> *(Add a screenshot of the live globe here — tactical overlays, intel feed, satellite tracks)*
+
+---
+
+## Data Layers
+
+| Layer | Source | Notes |
+|-------|--------|-------|
+| ✈️ **Flights** | FR24 / adsb.fi | ~5,700 airborne; dead-reckoning at 60fps between updates |
+| 🛰 **Satellites** | CelesTrak (SGP4) | 148 default (`visual` group); ~14,600 available via selector |
+| 🌊 **Ships** | AISStream WebSocket | Live AIS burst pattern via [AIS Relay](https://github.com/petieclark/ais-relay) |
+| 🌍 **Earthquakes** | USGS GeoJSON | ~250 events / 24h, magnitude-scaled markers |
+| 🚦 **Road Traffic** | OSM / Transport API | Bounding-box road data lookup |
+| 📹 **CCTV** | Public feeds | Proxied imagery, toggleable layer |
 
 ## Features
 
-- CesiumJS 3D globe UI with React 19 and TypeScript
-- Real-time aircraft, ship, satellite, earthquake, and CCTV-oriented layers
-- Tactical controls for overlay toggles, tracked entities, and visual modes
-- Express backend that proxies upstream data sources and keeps secrets server-side
-- WebSocket support for live updates
-- Vite build pipeline with a simple Node runtime for deployment
+- 🌐 **CesiumJS 3D globe** — smooth rotation, zoom, and camera lock on tracked entities
+- ⚡ **60fps dead-reckoning** — aircraft positions interpolated between API updates for fluid movement
+- 🛰 **SGP4 satellite propagation** — TLE-based orbital math computed client-side
+- 🧭 **Tactical overlay controls** — toggle any data layer independently
+- 🔒 **Server-side API key proxying** — all third-party secrets stay on the backend, never exposed to the browser
+- 🔄 **WebSocket live feed** — real-time push updates for ship and flight data
+- 🐳 **Docker deployment** — single `docker compose up` to run
 
 ## Docker Quickstart
 
